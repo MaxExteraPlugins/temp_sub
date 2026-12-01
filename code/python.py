@@ -20,7 +20,7 @@ __id__          = "temp_sub"
 __name__        = "TempSub"
 __description__ = "Временные подписки на каналы с автоматической отпиской по расписанию."
 __author__      = "@itNotMax - @MaxExteraPlugins"
-__version__ = "3.1.7"
+__version__ = "3.1.8"
 __icon__        = "MaxExteraPluginsStickers/5"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.1.1"
@@ -28,6 +28,9 @@ __sdk_version__ = ">=1.4.3.3"
 
 BUTTON_TAG = "tempsub_join_button"
 SPLIT_APPLIED_TAG = "tempsub_split_applied"
+
+# view id -> applied inline-icon text signature (join bar without free space)
+_inline_states = {}
 
 _check_task_scheduled = False
 _editing_channel_id = None
@@ -707,9 +710,10 @@ class TempSubPlugin(BasePlugin):
     def on_plugin_unload(self):
         if hasattr(self, "_author_helper"):
             self._author_helper.on_unload()
-        global _check_task_scheduled, _button_refs
+        global _check_task_scheduled, _button_refs, _inline_states
         _check_task_scheduled = False
         _button_refs.clear()
+        _inline_states.clear()
         try:
             dex = _get_dex()
             dex.call("pySetBadgeEnabled", False)
@@ -951,6 +955,77 @@ class TempSubPlugin(BasePlugin):
         except Exception:
             pass
 
+    def _bar_text_width(self, bar):
+        # UnreadCounterTextView keeps a fixed-width StaticLayout: its width is
+        # the real text width and never adapts when we shrink the view.
+        try:
+            layout = get_private_field(bar, "textLayout")
+            if layout is not None:
+                return int(layout.getWidth())
+        except Exception:
+            pass
+        return None
+
+    def _split_fits(self, container, bar):
+        # Split mode reserves 48dp (chip) + 3dp left margin of the row;
+        # steal that width only if the text still has ~20dp of breathing room,
+        # otherwise switch to the inline icon so nothing gets squeezed out.
+        try:
+            cw = container.getMeasuredWidth()
+            tw = self._bar_text_width(bar)
+            if cw > 0 and tw is not None:
+                return tw + AndroidUtilities.dp(20) <= cw - AndroidUtilities.dp(51)
+        except Exception:
+            pass
+        return True
+
+    def _apply_inline_icon(self, bar):
+        try:
+            last_text = get_private_field(bar, "lastText")
+            if last_text is None or len(str(last_text)) == 0:
+                return
+            key = id(bar)
+            text_s = str(last_text)
+            if _inline_states.get(key) == ("icon", text_s):
+                return
+            from java import jclass
+            try:
+                icon_id = getattr(jclass("org.telegram.messenger.R$drawable"), "msg_calendar2", 0)
+            except Exception:
+                icon_id = 0
+            if not icon_id:
+                return
+            drawable = bar.getContext().getResources().getDrawable(icon_id).mutate()
+            try:
+                color_key = get_private_field(bar, "textColorKey")
+            except Exception:
+                color_key = None
+            from org.telegram.ui.ActionBar import Theme
+            try:
+                color = Theme.getColor(int(color_key or Theme.key_chat_fieldOverlayText))
+            except Exception:
+                color = Theme.getColor(Theme.key_chat_fieldOverlayText)
+            from android.graphics import PorterDuff, PorterDuffColorFilter
+            drawable.setColorFilter(PorterDuffColorFilter(int(color), PorterDuff.Mode.SRC_IN))
+            # host early-returns on reference-equal text; a fresh instance
+            # forces it to rebuild the layout with our icon prepended
+            bar.setTextInfo(drawable, str(text_s))
+            _inline_states[key] = ("icon", text_s)
+            if len(_inline_states) > 32:
+                _inline_states.clear()
+        except Exception:
+            pass
+
+    def _inline_clear(self, bar):
+        try:
+            if _inline_states.pop(id(bar), None) is None:
+                return
+            last_text = get_private_field(bar, "lastText")
+            if last_text is not None:
+                bar.setText(str(last_text))
+        except Exception:
+            pass
+
     def _try_attach_button(self, chat_activity):
         try:
             current_chat = get_private_field(chat_activity, "currentChat")
@@ -984,21 +1059,34 @@ class TempSubPlugin(BasePlugin):
                     pass
 
             if visible:
-                try:
-                    bcbl = get_private_field(chat_activity, "bottomChannelButtonsLayout")
-                    if bcbl is not None:
-                        bcbl.setCenterAccentBackground(False, False)
-                except Exception:
-                    pass
-                self._style_left_join_bar(bar, True)
-                try:
-                    if container.getVisibility() == 0:
+                bcbl = get_private_field(chat_activity, "bottomChannelButtonsLayout")
+                if bcbl is not None and not self._split_fits(container, bar):
+                    # Узкий бабл: у текста нет запаса — не отнимаем ширину у
+                    # полосы, а рисуем календарь слева от текста внутри неё
+                    # (нативный паттерн хоста setTextInfo(Drawable, ...)).
+                    try:
+                        button.setVisibility(8)
+                    except:
+                        pass
+                    self._style_left_join_bar(bar, False)
+                    self._apply_inline_icon(bar)
+                else:
+                    try:
+                        if bcbl is not None:
+                            bcbl.setCenterAccentBackground(False, False)
+                    except Exception:
+                        pass
+                    self._inline_clear(bar)
+                    self._style_left_join_bar(bar, True)
+                    try:
+                        if container.getVisibility() == 0:
+                            button.setVisibility(0)
+                        else:
+                            button.setVisibility(4)
+                    except:
                         button.setVisibility(0)
-                    else:
-                        button.setVisibility(4)
-                except:
-                    button.setVisibility(0)
             else:
+                _inline_states.pop(id(bar), None)
                 self._style_left_join_bar(bar, False)
                 try:
                     button.setVisibility(8)
