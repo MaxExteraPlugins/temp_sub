@@ -20,13 +20,14 @@ __id__          = "temp_sub"
 __name__        = "TempSub"
 __description__ = "Временные подписки на каналы с автоматической отпиской по расписанию."
 __author__      = "@itNotMax - @MaxExteraPlugins"
-__version__ = "3.1.8"
+__version__ = "3.1.9"
 __icon__        = "MaxExteraPluginsStickers/5"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.1.1"
 __sdk_version__ = ">=1.4.3.3"
 
 BUTTON_TAG = "tempsub_join_button"
+BUTTON_IOS_TAG = "tempsub_ios_button"
 SPLIT_APPLIED_TAG = "tempsub_split_applied"
 
 # view id -> applied inline-icon text signature (join bar without free space)
@@ -1026,6 +1027,132 @@ class TempSubPlugin(BasePlugin):
         except Exception:
             pass
 
+    def _is_ios_panel(self, container):
+        try:
+            bg = container.getBackground()
+            if bg is not None and "ios_input_panel" in str(bg.getClass().getName()):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _find_ios_button(self, bcbl):
+        try:
+            count = bcbl.getChildCount()
+            for i in range(count):
+                child = bcbl.getChildAt(i)
+                if child is not None and BUTTON_IOS_TAG == child.getTag():
+                    return child
+        except Exception:
+            pass
+        return None
+
+    def _create_ios_button(self, bcbl):
+        try:
+            from android.widget import FrameLayout, ImageView
+            from android.view import View
+            from android.graphics import PorterDuff, PorterDuffColorFilter
+            from org.telegram.ui.ActionBar import Theme
+            from org.telegram.ui.Components import LayoutHelper, ScaleStateListAnimator
+            from java import jclass
+
+            activity = bcbl.getContext() or _activity()
+            if activity is None:
+                return None
+
+            accent = Theme.getColor(Theme.key_featuredStickers_addButton)
+            text_color = Theme.getColor(Theme.key_featuredStickers_buttonText)
+            ripple_color = (int(text_color) & 0x00FFFFFF) | 0x33000000
+
+            btn = FrameLayout(activity)
+            btn.setTag(BUTTON_IOS_TAG)
+            btn.setContentDescription("Временная подписка")
+            btn.setClickable(True)
+            btn.setFocusable(True)
+
+            dp = AndroidUtilities.dp
+            btn.setBackground(Theme.createRoundRectDrawable(dp(20), int(accent)))
+
+            ripple_view = View(activity)
+            try:
+                rip = Theme.createRadSelectorDrawable(int(ripple_color), 20, 20, 20, 20)
+                if rip:
+                    ripple_view.setBackground(rip)
+            except Exception:
+                pass
+            btn.addView(ripple_view, LayoutHelper.createFrame(-1, -1))
+
+            icon_view = ImageView(activity)
+            icon_view.setScaleType(ImageView.ScaleType.CENTER)
+            try:
+                icon_id = getattr(jclass("org.telegram.messenger.R$drawable"), "msg_calendar2", 0)
+            except Exception:
+                icon_id = 0
+            if icon_id:
+                try:
+                    icon_view.setImageResource(icon_id)
+                    icon_view.setColorFilter(PorterDuffColorFilter(int(text_color), PorterDuff.Mode.SRC_IN))
+                except Exception:
+                    pass
+            btn.addView(icon_view, LayoutHelper.createFrame(-1, -1, 17))
+
+            try:
+                ScaleStateListAnimator.apply(btn, 0.05, 1.2)
+            except Exception:
+                pass
+
+            bcbl.addView(btn, LayoutHelper.createFrame(40, 40, 51))
+            return btn
+        except Exception:
+            _log_err(self, "temp_sub: create ios button error")
+            return None
+
+    def _position_ios_button(self, bcbl, container, ios_btn):
+        try:
+            if ios_btn is None or ios_btn.getVisibility() == 8:
+                return
+            dp = AndroidUtilities.dp
+            cw = container.getWidth()
+            ch = container.getHeight()
+            if cw <= 0 or ch <= 0:
+                return
+            cleft = container.getLeft()
+            ctop = container.getTop()
+            shift = dp(23)
+            if cleft - shift < dp(12):
+                shift = max(0, cleft - dp(12))
+            container.setTranslationX(float(-shift))
+            btn_x = float(cleft - shift + cw + dp(6))
+            btn_y = float(ctop + (ch - dp(40)) / 2.0)
+            ios_btn.setTranslationX(btn_x)
+            ios_btn.setTranslationY(btn_y)
+        except Exception:
+            pass
+
+    def _ensure_ios_layout_listener(self, bcbl, container):
+        try:
+            if container.getTag(0x7F0A0002) == "tempsub_ios_lc":
+                return
+            from java import dynamic_proxy
+            OnLayoutChange = find_class("android.view.View$OnLayoutChangeListener")
+            if OnLayoutChange is None:
+                return
+            me = self
+
+            class ContainerLayoutListener(dynamic_proxy(OnLayoutChange)):
+                def onLayoutChange(self_l, v, l, t, r, b, ol, ot, or_, ob):
+                    try:
+                        ios_btn = me._find_ios_button(bcbl)
+                        if ios_btn is not None and ios_btn.getVisibility() != 8:
+                            me._position_ios_button(bcbl, container, ios_btn)
+                    except Exception:
+                        pass
+
+            container.addOnLayoutChangeListener(ContainerLayoutListener())
+            container.setTag(0x7F0A0002, "tempsub_ios_lc")
+        except Exception:
+            pass
+
     def _try_attach_button(self, chat_activity):
         try:
             current_chat = get_private_field(chat_activity, "currentChat")
@@ -1041,13 +1168,11 @@ class TempSubPlugin(BasePlugin):
             if container is None:
                 return
 
-            button = self._find_attached_button(container)
-            if button is None:
-                if not not_in_chat:
-                    return
-                button = self._create_button(container)
-            if button is None:
-                return
+            bcbl = None
+            try:
+                bcbl = get_private_field(chat_activity, "bottomChannelButtonsLayout")
+            except Exception:
+                pass
 
             bar = self._get_join_bar(chat_activity)
             visible = not_in_chat
@@ -1058,8 +1183,52 @@ class TempSubPlugin(BasePlugin):
                 except:
                     pass
 
+            if visible and bcbl is not None and self._is_ios_panel(container):
+                old_btn = self._find_attached_button(container)
+                if old_btn is not None:
+                    try:
+                        old_btn.setVisibility(8)
+                    except Exception:
+                        pass
+                self._inline_clear(bar)
+                self._style_left_join_bar(bar, False)
+
+                ios_btn = self._find_ios_button(bcbl)
+                if ios_btn is None:
+                    ios_btn = self._create_ios_button(bcbl)
+                if ios_btn is not None:
+                    try:
+                        ios_btn.setVisibility(0 if container.getVisibility() == 0 else 4)
+                    except Exception:
+                        ios_btn.setVisibility(0)
+                    if not self._button_has_click(ios_btn):
+                        self._attach_click(ios_btn, chat_activity)
+                    self._ensure_ios_layout_listener(bcbl, container)
+                    self._position_ios_button(bcbl, container, ios_btn)
+                return
+
+            try:
+                if container.getTranslationX() != 0.0:
+                    container.setTranslationX(0.0)
+            except Exception:
+                pass
+            if bcbl is not None:
+                ios_btn = self._find_ios_button(bcbl)
+                if ios_btn is not None:
+                    try:
+                        ios_btn.setVisibility(8)
+                    except Exception:
+                        pass
+
+            button = self._find_attached_button(container)
+            if button is None:
+                if not not_in_chat:
+                    return
+                button = self._create_button(container)
+            if button is None:
+                return
+
             if visible:
-                bcbl = get_private_field(chat_activity, "bottomChannelButtonsLayout")
                 if bcbl is not None and not self._split_fits(container, bar):
                     # Узкий бабл: у текста нет запаса — не отнимаем ширину у
                     # полосы, а рисуем календарь слева от текста внутри неё
