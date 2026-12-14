@@ -43,11 +43,13 @@ import de.robv.android.xposed.XposedBridge;
 
 public class Main {
     private static final String TAG = "TempSub";
-    public static final String VERSION = "3.1.5";
-    public static final int VERSION_CODE = 315;
+    public static final String VERSION = "3.1.10";
+    public static final int VERSION_CODE = 3110;
 
     private static final AtomicBoolean hooksInstalled = new AtomicBoolean(false);
+    private static final java.util.List<XC_MethodHook.Unhook> dialogCellUnhooks = new java.util.concurrent.CopyOnWriteArrayList<>();
     private static final ConcurrentHashMap<Long, Long> subsByDialogId = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, Integer> subAccountByDialogId = new ConcurrentHashMap<>();
     private static volatile boolean badgeEnabled = true;
 
     private static Field avatarImageField;
@@ -55,7 +57,13 @@ public class Main {
     private static Paint badgeBgPaint;
     private static Paint badgeBorderPaint;
     private static Paint badgeTextPaint;
+    private static Paint.FontMetrics cachedFontMetrics;
     private static final RectF badgeRect = new RectF();
+    private static volatile boolean cachedRu = true;
+    private static volatile long lastLocaleCheckMs = 0L;
+    private static final ConcurrentHashMap<Long, long[]> badgeTextCacheMeta = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, String> badgeTextCacheStr = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, Float> badgeTextCacheW = new ConcurrentHashMap<>();
 
     // Result bridge for pyShowScheduleSheet -> Python Runnable callback
     public static volatile long lastResultLeaveAt = 0L;
@@ -67,12 +75,30 @@ public class Main {
         installDialogCellHook();
     }
 
+    public static void unload() {
+        badgeEnabled = false;
+        for (XC_MethodHook.Unhook u : dialogCellUnhooks) {
+            try {
+                if (u != null) u.unhook();
+            } catch (Throwable ignored) {}
+        }
+        dialogCellUnhooks.clear();
+        hooksInstalled.set(false);
+        subsByDialogId.clear();
+        subAccountByDialogId.clear();
+        badgeTextCacheMeta.clear();
+        badgeTextCacheStr.clear();
+        badgeTextCacheW.clear();
+        Log.d(TAG, "DEX module unloaded");
+    }
+
     public static void pySetBadgeEnabled(boolean enabled) {
         badgeEnabled = enabled;
     }
 
     public static void pySyncSubs(String json) {
         ConcurrentHashMap<Long, Long> next = new ConcurrentHashMap<>();
+        ConcurrentHashMap<Long, Integer> nextAcc = new ConcurrentHashMap<>();
         if (json != null && !json.isEmpty()) {
             try {
                 JSONArray arr = new JSONArray(json);
@@ -82,8 +108,12 @@ public class Main {
                     long channelId = obj.optLong("channel_id", 0L);
                     long leaveAt = obj.optLong("leave_at", 0L);
                     boolean joined = obj.optBoolean("joined", true);
+                    int accId = obj.optInt("account_id", -1);
                     if (channelId > 0 && leaveAt > 0 && joined) {
                         next.put(-channelId, leaveAt);
+                        if (accId >= 0) {
+                            nextAcc.put(-channelId, accId);
+                        }
                     }
                 }
             } catch (Throwable t) {
@@ -92,18 +122,29 @@ public class Main {
         }
         subsByDialogId.clear();
         subsByDialogId.putAll(next);
+        subAccountByDialogId.clear();
+        subAccountByDialogId.putAll(nextAcc);
+        badgeTextCacheMeta.clear();
+        badgeTextCacheStr.clear();
+        badgeTextCacheW.clear();
     }
 
     private static boolean isRuLocale() {
+        long now = System.currentTimeMillis();
+        if (now - lastLocaleCheckMs < 10000L) {
+            return cachedRu;
+        }
+        lastLocaleCheckMs = now;
         try {
             String lang = LocaleController.getInstance().getCurrentLocale().getLanguage();
             if (lang != null) {
                 lang = lang.toLowerCase(Locale.US);
-                return "ru".equals(lang) || "be".equals(lang) || "uk".equals(lang) || "kk".equals(lang);
+                cachedRu = "ru".equals(lang) || "be".equals(lang) || "uk".equals(lang) || "kk".equals(lang);
+                return cachedRu;
             }
         } catch (Throwable ignored) {
         }
-        return true;
+        return cachedRu;
     }
 
     private static void installDialogCellHook() {
@@ -111,7 +152,7 @@ public class Main {
             return;
         }
         try {
-            XposedBridge.hookAllMethods(DialogCell.class, "onDraw", new XC_MethodHook() {
+            dialogCellUnhooks.addAll(XposedBridge.hookAllMethods(DialogCell.class, "onDraw", new XC_MethodHook() {
                 @Override
                 public void afterHookedMethod(MethodHookParam param) {
                     if (!badgeEnabled || subsByDialogId.isEmpty()) {
@@ -133,15 +174,26 @@ public class Main {
                     if (leaveAtObj == null) {
                         return;
                     }
-                    drawRemainingBadge(cell, (Canvas) param.args[0], leaveAtObj);
+                    Integer reqAcc = subAccountByDialogId.get(dialogId);
+                    if (reqAcc != null && reqAcc.intValue() != org.telegram.messenger.UserConfig.selectedAccount) {
+                        return;
+                    }
+                    drawRemainingBadge(cell, (Canvas) param.args[0], dialogId, leaveAtObj);
                 }
-            });
+            }));
         } catch (Throwable t) {
+            hooksInstalled.set(false);
             Log.e(TAG, "installDialogCellHook error", t);
         }
     }
 
     private static ImageReceiver getAvatarImage(DialogCell cell) {
+        try {
+            if (cell.avatarImage != null) {
+                return cell.avatarImage;
+            }
+        } catch (Throwable ignored) {
+        }
         try {
             if (!avatarFieldSearched) {
                 avatarFieldSearched = true;
@@ -174,7 +226,7 @@ public class Main {
         return Math.max(1L, mins) + (ru ? "м" : "m");
     }
 
-    private static void drawRemainingBadge(DialogCell cell, Canvas canvas, long leaveAt) {
+    private static void drawRemainingBadge(DialogCell cell, Canvas canvas, long dialogId, long leaveAt) {
         ImageReceiver img = getAvatarImage(cell);
         if (img == null) {
             return;
@@ -183,11 +235,6 @@ public class Main {
         if (w <= 0f) {
             return;
         }
-
-        long nowSec = System.currentTimeMillis() / 1000L;
-        long rem = leaveAt - nowSec;
-        boolean ru = isRuLocale();
-        String text = formatCompactRemaining(rem, ru);
 
         if (badgeBgPaint == null) {
             badgeBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -201,6 +248,26 @@ public class Main {
             badgeTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             badgeTextPaint.setTypeface(AndroidUtilities.bold());
             badgeTextPaint.setTextSize(AndroidUtilities.dp(10));
+            cachedFontMetrics = badgeTextPaint.getFontMetrics();
+        }
+
+        long nowSec = System.currentTimeMillis() / 1000L;
+        long rem = leaveAt - nowSec;
+        long minuteBucket = rem <= 0L ? 0L : (rem / 60L);
+        boolean ru = isRuLocale();
+        long[] meta = badgeTextCacheMeta.get(dialogId);
+        String text = null;
+        Float twObj = null;
+        if (meta != null && meta[0] == minuteBucket && meta[1] == (ru ? 1L : 0L)) {
+            text = badgeTextCacheStr.get(dialogId);
+            twObj = badgeTextCacheW.get(dialogId);
+        }
+        if (text == null || twObj == null) {
+            text = formatCompactRemaining(rem, ru);
+            twObj = badgeTextPaint.measureText(text);
+            badgeTextCacheMeta.put(dialogId, new long[]{minuteBucket, ru ? 1L : 0L});
+            badgeTextCacheStr.put(dialogId, text);
+            badgeTextCacheW.put(dialogId, twObj);
         }
 
         int pillColor;
@@ -223,7 +290,7 @@ public class Main {
         float cy = img.getImageY() + w / 2f;
         float r = w / 2f + AndroidUtilities.dp(2);
 
-        float tw = badgeTextPaint.measureText(text);
+        float tw = twObj;
         float padH = AndroidUtilities.dp(4.5f);
         float pillH = AndroidUtilities.dp(14);
         float pillW = tw + padH * 2f;
@@ -244,7 +311,7 @@ public class Main {
         canvas.drawRoundRect(badgeRect, radius, radius, badgeBgPaint);
 
         badgeTextPaint.setColor(Color.WHITE);
-        Paint.FontMetrics fm = badgeTextPaint.getFontMetrics();
+        Paint.FontMetrics fm = cachedFontMetrics != null ? cachedFontMetrics : badgeTextPaint.getFontMetrics();
         float textY = (top + bottom) / 2f - (fm.ascent + fm.descent) / 2f;
         canvas.drawText(text, left + padH, textY, badgeTextPaint);
     }

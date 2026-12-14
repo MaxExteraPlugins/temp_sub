@@ -20,7 +20,7 @@ __id__          = "temp_sub"
 __name__        = "TempSub"
 __description__ = "Временные подписки на каналы с автоматической отпиской по расписанию."
 __author__      = "@itNotMax - @MaxExteraPlugins"
-__version__ = "3.1.9"
+__version__ = "3.1.10"
 __icon__        = "MaxExteraPluginsStickers/5"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.1.1"
@@ -36,6 +36,8 @@ _inline_states = {}
 _check_task_scheduled = False
 _editing_channel_id = None
 _button_refs = {}
+_attached_click_ids = set()
+_leaving_channel_ids = set()
 _dex_bridge = None
 
 
@@ -43,6 +45,7 @@ class _DexBridge:
     def __init__(self):
         self._cls = None
         self._loaded = False
+        self._method_cache = {}
 
     def ensure_loaded(self):
         if self._loaded and self._cls is not None:
@@ -82,6 +85,9 @@ class _DexBridge:
             parent_cl = ApplicationLoader.getClass().getClassLoader()
             loader = InMemoryDexClassLoader(buf, parent_cl)
             self._cls = loader.loadClass("com.exteraplugins.temp_sub.Main")
+            self._method_cache = {}
+            for m in self._cls.getMethods():
+                self._method_cache[(str(m.getName()), len(m.getParameterTypes()))] = m
             self._cls.getMethod("load").invoke(None)
             self._loaded = True
             return True
@@ -92,13 +98,24 @@ class _DexBridge:
         if not self.ensure_loaded():
             return None
         try:
-            methods = self._cls.getMethods()
-            for m in methods:
-                if m.getName() == method_name and len(m.getParameterTypes()) == len(args):
-                    return m.invoke(None, *args)
+            m = self._method_cache.get((method_name, len(args)))
+            if m is not None:
+                return m.invoke(None, *args)
         except Exception:
             pass
         return None
+
+    def unload(self):
+        if self._loaded and self._cls is not None:
+            try:
+                m = self._method_cache.get(("unload", 0))
+                if m is not None:
+                    m.invoke(None)
+            except Exception:
+                pass
+        self._loaded = False
+        self._cls = None
+        self._method_cache = {}
 
     def get_field(self, field_name, default=None):
         if not self.ensure_loaded():
@@ -211,12 +228,27 @@ class AuthorChannelHelper:
 
     def on_event(self, event_type):
         try:
+            if self._stopped or self.plugin.get_setting("was_subscribed", False):
+                return
             name = str(event_type).upper()
             if name.endswith("START") or name.endswith("RESUME"):
-                if self.is_subscribed() and not self.plugin.get_setting("was_subscribed", False):
-                    self.plugin.set_setting("was_subscribed", True)
-                    self._dismiss_active_dialog()
-                    self._notify_subscribed()
+                def _bg_check():
+                    try:
+                        if self._stopped or self.plugin.get_setting("was_subscribed", False):
+                            return
+                        if self.is_subscribed():
+                            def _ui_done():
+                                if self._stopped:
+                                    return
+                                self.plugin.set_setting("was_subscribed", True)
+                                self._dismiss_active_dialog()
+                                self._notify_subscribed()
+                            from android_utils import run_on_ui_thread
+                            run_on_ui_thread(_ui_done)
+                    except Exception:
+                        pass
+                from client_utils import run_on_queue, EXTERNAL_NETWORK_QUEUE
+                run_on_queue(_bg_check, EXTERNAL_NETWORK_QUEUE)
         except Exception:
             pass
 
@@ -241,19 +273,28 @@ class AuthorChannelHelper:
     def _load_remote_links_async(self):
         def worker():
             try:
-                import urllib.request, json
+                if self._stopped:
+                    return
+                import time, urllib.request, json
+                now = int(time.time())
+                last_ts = int(self.plugin.get_setting("remote_links_cache_ts", 0) or 0)
+                if now - last_ts < 21600 and self.plugin.get_setting("remote_links_cache", None):
+                    if not int(self.plugin.get_setting("resolved_channel_id", 0) or 0):
+                        links = self._get_links()
+                        self._resolve_channel_in_telegram(links.get("channel_username", "MaxExteraPlugins"))
+                    return
                 req = urllib.request.Request(self.CONFIG_URL, headers={"User-Agent": "MaxExteraPlugins"})
                 with urllib.request.urlopen(req, timeout=4) as resp:
-                    if resp.status == 200:
+                    if resp.status == 200 and not self._stopped:
                         data = json.loads(resp.read().decode("utf-8"))
                         if isinstance(data, dict):
                             self.plugin.set_setting("remote_links_cache", json.dumps(data))
+                            self.plugin.set_setting("remote_links_cache_ts", now)
                             self._resolve_channel_in_telegram(data.get("channel_username", "MaxExteraPlugins"))
             except Exception:
                 pass
-        import threading
-        t = threading.Thread(target=worker, daemon=True)
-        t.start()
+        from client_utils import run_on_queue, EXTERNAL_NETWORK_QUEUE
+        run_on_queue(worker, EXTERNAL_NETWORK_QUEUE)
 
     def _open_url(self, url: str, view=None):
         try:
@@ -276,30 +317,34 @@ class AuthorChannelHelper:
     def _resolve_channel_in_telegram(self, username: str):
         try:
             from org.telegram.messenger import UserConfig, MessagesController
-            from org.telegram.tgnet import TLRPC, ConnectionsManager, RequestDelegate
-            clean_user = username.lstrip("@")
+            from org.telegram.tgnet import TLRPC, ConnectionsManager
+            from client_utils import RequestCallback
+            clean_user = str(username or "").lstrip("@")
+            if not clean_user:
+                return
             acc = int(UserConfig.selectedAccount)
             mc = MessagesController.getInstance(acc)
             if not mc: return
             req = TLRPC.TL_contacts_resolveUsername()
             req.username = clean_user
             helper_ref = self
-            class Delegate(RequestDelegate):
-                def run(self, response, error):
-                    if error is None and response is not None:
-                        chats = getattr(response, "chats", None)
-                        if chats is not None and chats.size() > 0:
-                            for a in range(UserConfig.MAX_ACCOUNT_COUNT):
-                                try:
-                                    if UserConfig.getInstance(a).isClientActivated():
-                                        MessagesController.getInstance(a).putChats(chats, False)
-                                except Exception:
-                                    pass
-                            c = chats.get(0)
-                            cid = getattr(c, "id", 0)
-                            if cid > 0:
-                                helper_ref.plugin.set_setting("resolved_channel_id", int(cid))
-            ConnectionsManager.getInstance(acc).sendRequest(req, Delegate())
+            def _on_resolved(response, error):
+                try:
+                    if helper_ref._stopped or error is not None or response is None:
+                        return
+                    chats = getattr(response, "chats", None)
+                    if chats is not None and chats.size() > 0:
+                        try:
+                            MessagesController.getInstance(acc).putChats(chats, False)
+                        except Exception:
+                            pass
+                        c = chats.get(0)
+                        cid = getattr(c, "id", 0)
+                        if cid > 0:
+                            helper_ref.plugin.set_setting("resolved_channel_id", int(cid))
+                except Exception:
+                    pass
+            ConnectionsManager.getInstance(acc).sendRequest(req, RequestCallback(_on_resolved, acc))
         except Exception:
             pass
 
@@ -355,7 +400,7 @@ class AuthorChannelHelper:
                             d_chan = getattr(mc, "dialogsChannelsOnly", None)
                             if d_chan is not None and d_chan.size() > 0:
                                 dialog_lists.append(d_chan)
-                            d_all = getattr(mc, "allDialogs", None)
+                            d_all = mc.getAllDialogs() if hasattr(mc, "getAllDialogs") else getattr(mc, "allDialogs", None)
                             if d_all is not None and d_all.size() > 0:
                                 dialog_lists.append(d_all)
 
@@ -418,25 +463,7 @@ class AuthorChannelHelper:
                                     except Exception:
                                         pass
 
-                                try:
-                                    cur = db.queryFinalized("SELECT uid, name FROM chats WHERE LOWER(name) LIKE ?", ["%" + target + "%"])
-                                    if cur is not None:
-                                        while cur.next():
-                                            c_id = cur.longValue(0)
-                                            if c_id > 0:
-                                                if not saved_cid:
-                                                    saved_cid = int(c_id)
-                                                    self.plugin.set_setting("resolved_channel_id", saved_cid)
-                                                cur_d = db.queryFinalized("SELECT did FROM dialogs WHERE did = ?", [JLong(-c_id)])
-                                                if cur_d is not None:
-                                                    in_dlg = bool(cur_d.next())
-                                                    cur_d.dispose()
-                                                    if in_dlg:
-                                                        cur.dispose()
-                                                        return True
-                                        cur.dispose()
-                                except Exception:
-                                    pass
+                                pass
                         except Exception:
                             pass
                 except Exception:
@@ -517,26 +544,8 @@ class AuthorChannelHelper:
             res.extend(author_items)
             res.append(Divider())
 
-        cleaned_items = []
         if original_items:
-            skipping_info = False
-            for item in original_items:
-                item_cls = type(item).__name__
-                if item_cls == "Header":
-                    txt = str(getattr(item, "text", "") or getattr(item, "title", "") or "").lower()
-                    if "информ" in txt or "inform" in txt:
-                        skipping_info = True
-                        continue
-                    else:
-                        skipping_info = False
-                elif skipping_info and item_cls == "Divider":
-                    skipping_info = False
-                    continue
-
-                if not skipping_info:
-                    cleaned_items.append(item)
-
-        res.extend(cleaned_items)
+            res.extend(original_items)
         return res
 
     def _dismiss_active_dialog(self):
@@ -550,7 +559,8 @@ class AuthorChannelHelper:
     def _is_dialog_active(self) -> bool:
         try:
             if self._active_dialog is not None:
-                return bool(self._active_dialog.isShowing())
+                dlg = self._active_dialog.get_dialog() if hasattr(self._active_dialog, "get_dialog") else self._active_dialog
+                return bool(dlg is not None and dlg.isShowing())
         except Exception:
             pass
         return False
@@ -565,7 +575,7 @@ class AuthorChannelHelper:
     def _check_initial_subscription_flow(self):
         def flow():
             try:
-                if self.plugin.get_setting("never_show_sub_prompt", False):
+                if self._stopped or self.plugin.get_setting("never_show_sub_prompt", False):
                     return
 
                 current_ver = str(getattr(self.plugin, "__version__", globals().get("__version__", "1.0.0")) or "1.0.0")
@@ -580,11 +590,12 @@ class AuthorChannelHelper:
                     self.plugin.set_setting("was_subscribed", True)
                     return
 
-                self._show_subscription_prompt(current_ver)
+                if not self._stopped:
+                    self._show_subscription_prompt(current_ver)
             except Exception:
                 pass
-        from android_utils import run_on_ui_thread
-        run_on_ui_thread(flow, 1500)
+        from client_utils import run_on_queue, EXTERNAL_NETWORK_QUEUE
+        run_on_queue(flow, EXTERNAL_NETWORK_QUEUE, 1500)
 
     def _create_card_content(self, act, title_text, message_text):
         try:
@@ -592,7 +603,6 @@ class AuthorChannelHelper:
             from android.view import Gravity
             from org.telegram.messenger import AndroidUtilities
             from org.telegram.ui.ActionBar import Theme
-            from client_utils import create_sticker_drawable
 
             dp = AndroidUtilities.dp
 
@@ -604,7 +614,10 @@ class AuthorChannelHelper:
             sticker_drawable = None
             if self.icon_sticker:
                 try:
-                    sticker_drawable = create_sticker_drawable(self.icon_sticker, dp(120), dp(120))
+                    import client_utils as _cu
+                    _csd_fn = getattr(_cu, "create_sticker_drawable", None)
+                    if callable(_csd_fn):
+                        sticker_drawable = _csd_fn(self.icon_sticker, dp(120), dp(120))
                 except Exception:
                     pass
 
@@ -645,7 +658,7 @@ class AuthorChannelHelper:
     def _show_subscription_prompt(self, current_ver: str):
         def show():
             try:
-                if self._is_dialog_active(): return
+                if self._stopped or self._is_dialog_active(): return
                 from client_utils import get_last_fragment
                 frag = get_last_fragment()
                 if not frag: return
@@ -711,14 +724,26 @@ class TempSubPlugin(BasePlugin):
     def on_plugin_unload(self):
         if hasattr(self, "_author_helper"):
             self._author_helper.on_unload()
-        global _check_task_scheduled, _button_refs, _inline_states
+        global _check_task_scheduled, _button_refs, _inline_states, _attached_click_ids, _leaving_channel_ids, _dex_bridge
         _check_task_scheduled = False
         _button_refs.clear()
         _inline_states.clear()
+        _attached_click_ids.clear()
+        _leaving_channel_ids.clear()
+        for h in getattr(self, "_hook_handles", []):
+            try:
+                self.unhook_method(h)
+            except Exception:
+                pass
+        self._hook_handles = []
         try:
-            dex = _get_dex()
-            dex.call("pySetBadgeEnabled", False)
-            dex.call("pySyncSubs", "[]")
+            self.remove_menu_item("tempsub_drawer")
+        except Exception:
+            pass
+        try:
+            if _dex_bridge is not None:
+                _dex_bridge.unload()
+                _dex_bridge = None
         except Exception:
             pass
 
@@ -732,6 +757,8 @@ class TempSubPlugin(BasePlugin):
             pass
 
     def on_app_event(self, event: AppEvent):
+        if hasattr(self, "_author_helper"):
+            self._author_helper.on_event(event)
         if event == AppEvent.START or event == AppEvent.RESUME:
             run_on_queue(self._check_and_leave_expired, PLUGINS_QUEUE, 2000)
             self._schedule_periodic_check()
@@ -759,13 +786,18 @@ class TempSubPlugin(BasePlugin):
                     except:
                         pass
 
+            self._hook_handles = []
             try:
-                self.hook_all_methods(ChatActivityClass, "updateBottomOverlay", BottomOverlayHook())
+                hs = self.hook_all_methods(ChatActivityClass, "updateBottomOverlay", BottomOverlayHook())
+                if hs:
+                    self._hook_handles.extend(hs)
             except:
                 pass
 
             try:
-                self.hook_all_methods(ChatActivityClass, "onResume", BottomOverlayHook())
+                hs = self.hook_all_methods(ChatActivityClass, "onResume", BottomOverlayHook())
+                if hs:
+                    self._hook_handles.extend(hs)
             except:
                 pass
 
@@ -1269,7 +1301,8 @@ class TempSubPlugin(BasePlugin):
 
     def _button_has_click(self, button):
         try:
-            return button.getTag(2) == "tempsub_clk"
+            from java.lang import System as JSystem
+            return int(JSystem.identityHashCode(button)) in _attached_click_ids
         except:
             return False
 
@@ -1316,7 +1349,8 @@ class TempSubPlugin(BasePlugin):
             pass
 
         try:
-            button.setTag(2, "tempsub_clk")
+            from java.lang import System as JSystem
+            _attached_click_ids.add(int(JSystem.identityHashCode(button)))
         except:
             pass
 
@@ -1580,6 +1614,7 @@ class TempSubPlugin(BasePlugin):
                 "username": uname,
                 "channel_id": int(ch_id),
                 "access_hash": int(acc_hash),
+                "account_id": int(UserConfig.selectedAccount),
                 "leave_at": leave_ts,
                 "joined": True,
                 "title": ch_title,
@@ -1603,20 +1638,15 @@ class TempSubPlugin(BasePlugin):
     def _check_and_leave_expired(self):
         subs = self._get_subs()
         now = int(time.time())
-        remaining = []
-        any_left = False
 
         for sub in subs:
+            cid = sub.get("channel_id")
             if sub.get("leave_at", 0) <= now and sub.get("joined", False):
-                self._leave_channel(sub)
-                any_left = True
-            else:
-                remaining.append(sub)
+                if cid and cid not in _leaving_channel_ids:
+                    _leaving_channel_ids.add(cid)
+                    self._leave_channel(sub, remove_on_success=True)
 
-        if any_left:
-            self._save_subs(remaining)
-
-    def _leave_channel(self, sub, silent=False):
+    def _leave_channel(self, sub, silent=False, remove_on_success=False):
         req = TLRPC.TL_channels_leaveChannel()
         input_channel = TLRPC.TL_inputChannel()
         input_channel.channel_id = sub["channel_id"]
@@ -1626,15 +1656,28 @@ class TempSubPlugin(BasePlugin):
         title = sub.get("title", sub.get("username", "???"))
         is_silent = silent
         ch_title = title
+        cid = sub.get("channel_id")
+        acc = sub.get("account_id")
+        me = self
 
         def on_leave(response, error):
+            _leaving_channel_ids.discard(cid)
             if error:
+                err_txt = str(getattr(error, "text", "") or "").upper()
+                if remove_on_success and any(k in err_txt for k in ("USER_NOT_PARTICIPANT", "CHANNEL_INVALID", "CHANNEL_PRIVATE")):
+                    subs = [s for s in me._get_subs() if s.get("channel_id") != cid]
+                    me._save_subs(subs)
                 return
+            if remove_on_success:
+                subs = [s for s in me._get_subs() if s.get("channel_id") != cid]
+                me._save_subs(subs)
             if not is_silent:
-                BulletinHelper.show_info(f"Отписка от {ch_title}")
+                run_on_ui_thread(lambda: BulletinHelper.show_info(f"Отписка от {ch_title}"))
 
-        callback = RequestCallback(on_leave)
-        send_request(req, callback)
+        if acc is not None:
+            send_request(req, on_leave, account=int(acc))
+        else:
+            send_request(req, on_leave)
 
     def _remove_subscription(self, channel_id, also_leave=True):
         subs = self._get_subs()
@@ -2065,12 +2108,16 @@ class TempSubPlugin(BasePlugin):
 
         interval_minutes = self.get_setting("check_interval", 30)
         try:
-            interval_ms = int(interval_minutes) * 60 * 1000
+            interval_ms = max(1, int(interval_minutes)) * 60 * 1000
         except (ValueError, TypeError):
             interval_ms = 30 * 60 * 1000
 
         _check_task_scheduled = True
-        self._run_periodic_check(interval_ms)
+        run_on_queue(
+            lambda: self._run_periodic_check(interval_ms),
+            PLUGINS_QUEUE,
+            interval_ms
+        )
 
     def _run_periodic_check(self, interval_ms):
         global _check_task_scheduled
@@ -2237,7 +2284,7 @@ class TempSubPlugin(BasePlugin):
                 text="Кнопка в меню",
                 default=False,
                 subtext="Отображать пункт «Временная подписка» в главном меню",
-                icon="msg_menu",
+                icon="msg_list",
                 on_change=me._on_drawer_toggle,
             ),
             Switch(
@@ -2245,7 +2292,7 @@ class TempSubPlugin(BasePlugin):
                 text="Метка в списке чатов",
                 default=True,
                 subtext="Показывать оставшееся время до отписки на аватарке",
-                icon="msg_timer",
+                icon="msg_autodelete",
                 on_change=me._on_badge_toggle,
             ),
             Divider(),
@@ -2255,7 +2302,7 @@ class TempSubPlugin(BasePlugin):
                 text="Частая проверка",
                 default=False,
                 subtext="Проверять подписки периодически, а не только при запуске приложения",
-                icon="msg_clock",
+                icon="msg_recent",
                 on_change=me._on_frequent_check_toggle,
             ),
         ]
@@ -2267,7 +2314,7 @@ class TempSubPlugin(BasePlugin):
                     text="Интервал (минуты)",
                     default="30",
                     subtext="Как часто проверять (по умолчанию 30 минут)",
-                    icon="msg_timer",
+                    icon="msg_autodelete",
                 )
             )
 
