@@ -20,7 +20,7 @@ __id__          = "temp_sub"
 __name__        = "TempSub"
 __description__ = "Временные подписки на каналы с автоматической отпиской по расписанию."
 __author__      = "@itNotMax - @MaxExteraPlugins"
-__version__ = "3.1.10"
+__version__ = "3.2.0"
 __icon__        = "MaxExteraPluginsStickers/5"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.1.1"
@@ -149,6 +149,228 @@ def _log_err(plugin_ref, tag):
         plugin_ref.log(tag + ": " + traceback.format_exc())
     except Exception:
         pass
+
+
+# ============================================================
+# Material Design 3 (M3 / Material You) Python UI Helpers
+# Pure Python bit-shifting (Chaquopy-safe: no Color.red/rgb)
+# ============================================================
+
+def _to_jint(c):
+    c = int(c) & 0xFFFFFFFF
+    return c - 0x100000000 if c >= 0x80000000 else c
+
+
+def _m3_blend(c1, c2, ratio):
+    c1 = int(c1) & 0xFFFFFFFF
+    c2 = int(c2) & 0xFFFFFFFF
+    inv = 1.0 - float(ratio)
+    r1, g1, b1 = (c1 >> 16) & 0xFF, (c1 >> 8) & 0xFF, c1 & 0xFF
+    r2, g2, b2 = (c2 >> 16) & 0xFF, (c2 >> 8) & 0xFF, c2 & 0xFF
+    r = max(0, min(255, int(r1 * inv + r2 * ratio)))
+    g = max(0, min(255, int(g1 * inv + g2 * ratio)))
+    b = max(0, min(255, int(b1 * inv + b2 * ratio)))
+    return 0xFF000000 | (r << 16) | (g << 8) | b
+
+
+def _m3_with_alpha(c, alpha_byte):
+    return _to_jint((int(c) & 0x00FFFFFF) | ((int(alpha_byte) & 0xFF) << 24))
+
+
+def _m3_haptic(view):
+    try:
+        from android.view import HapticFeedbackConstants
+        if view is not None:
+            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+    except Exception:
+        pass
+
+
+def _m3_nav_bottom():
+    try:
+        return max(0, int(AndroidUtilities.navigationBarHeight))
+    except Exception:
+        return 0
+
+
+class _M3Palette:
+    @staticmethod
+    def _sys_color(ctx, name, fallback):
+        try:
+            from android.os import Build
+            if ctx is not None and int(Build.VERSION.SDK_INT) >= 31:
+                res_id = ctx.getResources().getIdentifier(name, "color", "android")
+                if res_id != 0:
+                    return int(ctx.getColor(res_id)) & 0xFFFFFFFF
+        except Exception:
+            pass
+        return fallback
+
+    @classmethod
+    def resolve(cls, ctx=None):
+        is_dark = False
+        try:
+            from org.telegram.ui.ActionBar import Theme
+            is_dark = bool(Theme.isCurrentThemeDark())
+        except Exception:
+            pass
+        if ctx is None:
+            try:
+                from org.telegram.messenger import ApplicationLoader
+                ctx = ApplicationLoader.applicationContext
+            except Exception:
+                ctx = None
+        return cls(ctx, is_dark)
+
+    def __init__(self, ctx, is_dark):
+        self.dark = is_dark
+        sc = self._sys_color
+        if is_dark:
+            n900 = sc(ctx, "system_neutral1_900", 0xFF191C20)
+            n800 = sc(ctx, "system_neutral1_800", 0xFF2E3135)
+            n1000 = sc(ctx, "system_neutral1_1000", 0xFF0C0E12)
+            n100 = sc(ctx, "system_neutral1_100", 0xFFE2E2E9)
+            nv200 = sc(ctx, "system_neutral2_200", 0xFFC4C6D0)
+            nv400 = sc(ctx, "system_neutral2_400", 0xFF8E9099)
+            nv700 = sc(ctx, "system_neutral2_700", 0xFF44474F)
+
+            self.surface = _to_jint(_m3_blend(n900, n1000, 0.55))
+            self.surface_container_low = _to_jint(_m3_blend(n900, n1000, 0.25))
+            self.surface_container = _to_jint(n900)
+            self.surface_container_high = _to_jint(_m3_blend(n900, n800, 0.45))
+            self.surface_container_highest = _to_jint(_m3_blend(n900, n800, 0.85))
+
+            self.primary = _to_jint(sc(ctx, "system_accent1_200", 0xFFB0C6FF))
+            self.on_primary = _to_jint(sc(ctx, "system_accent1_800", 0xFF002D6E))
+            self.primary_container = _to_jint(sc(ctx, "system_accent1_700", 0xFF28437F))
+            self.on_primary_container = _to_jint(sc(ctx, "system_accent1_100", 0xFFD9E2FF))
+
+            self.secondary_container = _to_jint(sc(ctx, "system_accent2_700", 0xFF3E4759))
+            self.on_secondary_container = _to_jint(sc(ctx, "system_accent2_100", 0xFFDAE2F9))
+
+            self.error_container = _to_jint(0xFF5C1A1B)
+            self.on_error_container = _to_jint(0xFFFFDAD6)
+
+            self.on_surface = _to_jint(n100)
+            self.on_surface_variant = _to_jint(nv200)
+            self.outline = _to_jint(nv400)
+            self.outline_variant = _to_jint(nv700)
+
+            self.urgent_fg = _to_jint(0xFFFF8982)
+            self.urgent_bg = _to_jint(0x33EF4444)
+            self.soon_fg = _to_jint(0xFFFFB25E)
+            self.soon_bg = _to_jint(0x2EFF9500)
+            self.normal_fg = _to_jint(0xFF5EE0A0)
+            self.normal_bg = _to_jint(0x2834D399)
+        else:
+            n10 = sc(ctx, "system_neutral1_10", 0xFFFBFBFF)
+            n50 = sc(ctx, "system_neutral1_50", 0xFFF0F1F8)
+            n100 = sc(ctx, "system_neutral1_100", 0xFFE3E5EE)
+            n900 = sc(ctx, "system_neutral1_900", 0xFF1A1B20)
+            nv700 = sc(ctx, "system_neutral2_700", 0xFF45464F)
+            nv500 = sc(ctx, "system_neutral2_500", 0xFF757780)
+            nv200 = sc(ctx, "system_neutral2_200", 0xFFC5C6D0)
+
+            self.surface = _to_jint(_m3_blend(n10, n50, 0.25))
+            self.surface_container_low = _to_jint(_m3_blend(n10, n50, 0.55))
+            self.surface_container = _to_jint(n50)
+            self.surface_container_high = _to_jint(_m3_blend(n50, n100, 0.50))
+            self.surface_container_highest = _to_jint(n100)
+
+            self.primary = _to_jint(sc(ctx, "system_accent1_600", 0xFF3E5AA9))
+            self.on_primary = _to_jint(0xFFFDFDFF)
+            self.primary_container = _to_jint(sc(ctx, "system_accent1_100", 0xFFD9E2FF))
+            self.on_primary_container = _to_jint(sc(ctx, "system_accent1_900", 0xFF001945))
+
+            self.secondary_container = _to_jint(sc(ctx, "system_accent2_100", 0xFFDAE2F9))
+            self.on_secondary_container = _to_jint(sc(ctx, "system_accent2_900", 0xFF131C2B))
+
+            self.error_container = _to_jint(0xFFFCE4E4)
+            self.on_error_container = _to_jint(0xFF8C1D18)
+
+            self.on_surface = _to_jint(n900)
+            self.on_surface_variant = _to_jint(nv700)
+            self.outline = _to_jint(nv500)
+            self.outline_variant = _to_jint(nv200)
+
+            self.urgent_fg = _to_jint(0xFFB3261E)
+            self.urgent_bg = _to_jint(0x22DC2626)
+            self.soon_fg = _to_jint(0xFFC25E00)
+            self.soon_bg = _to_jint(0x1FED6C02)
+            self.normal_fg = _to_jint(0xFF147A4B)
+            self.normal_bg = _to_jint(0x1E10B981)
+
+
+def _m3_shape(bg_color, top_r_dp, bot_r_dp, stroke_color=0):
+    from android.graphics.drawable import GradientDrawable
+    dp = AndroidUtilities.dp
+    gd = GradientDrawable()
+    gd.setColor(_to_jint(bg_color))
+    t_r = float(dp(top_r_dp))
+    b_r = float(dp(bot_r_dp))
+    if top_r_dp == bot_r_dp:
+        gd.setCornerRadius(t_r)
+    else:
+        gd.setCornerRadii([t_r, t_r, t_r, t_r, b_r, b_r, b_r, b_r])
+    if stroke_color:
+        gd.setStroke(dp(1), _to_jint(stroke_color))
+    return gd
+
+
+def _m3_ripple(bg_color, ripple_color, top_r_dp, bot_r_dp, stroke_color=0):
+    from android.graphics.drawable import GradientDrawable, RippleDrawable
+    from android.content.res import ColorStateList
+    dp = AndroidUtilities.dp
+    t_r = float(dp(top_r_dp))
+    b_r = float(dp(bot_r_dp))
+
+    content = _m3_shape(bg_color, top_r_dp, bot_r_dp, stroke_color)
+
+    mask = GradientDrawable()
+    mask.setColor(_to_jint(0xFFFFFFFF))
+    if top_r_dp == bot_r_dp:
+        mask.setCornerRadius(t_r)
+    else:
+        mask.setCornerRadii([t_r, t_r, t_r, t_r, b_r, b_r, b_r, b_r])
+
+    return RippleDrawable(ColorStateList.valueOf(_to_jint(ripple_color)), content, mask)
+
+
+def _m3_switch_view(ctx, pal, checked):
+    from android.widget import FrameLayout
+    from android.view import View, Gravity
+    dp = AndroidUtilities.dp
+    track = FrameLayout(ctx)
+    track.setLayoutParams(FrameLayout.LayoutParams(dp(48), dp(28)))
+    track_bg = pal.primary if checked else pal.surface_container_highest
+    track_stroke = 0 if checked else pal.outline
+    track.setBackground(_m3_shape(track_bg, 999, 999, track_stroke))
+
+    thumb = View(ctx)
+    thumb_sz = dp(20 if checked else 14)
+    thumb_lp = FrameLayout.LayoutParams(thumb_sz, thumb_sz)
+    thumb_lp.gravity = Gravity.CENTER_VERTICAL | (Gravity.RIGHT if checked else Gravity.LEFT)
+    if checked:
+        thumb_lp.rightMargin = dp(4)
+    else:
+        thumb_lp.leftMargin = dp(7)
+    thumb.setBackground(_m3_shape(pal.on_primary if checked else pal.outline, 999, 999, 0))
+    track.addView(thumb, thumb_lp)
+    return track
+
+
+def _m3_make_input(ctx, pal, hint_text):
+    from android.widget import EditText
+    dp = AndroidUtilities.dp
+    et = EditText(ctx)
+    et.setHint(hint_text)
+    et.setSingleLine(True)
+    et.setTextSize(15.0)
+    et.setTextColor(pal.on_surface)
+    et.setHintTextColor(pal.on_surface_variant)
+    et.setBackground(_m3_shape(pal.surface_container_high, 12, 12, pal.outline_variant))
+    et.setPadding(dp(14), dp(12), dp(14), dp(12))
+    return et
 
 
 
@@ -602,14 +824,14 @@ class AuthorChannelHelper:
             from android.widget import LinearLayout, TextView, ImageView
             from android.view import Gravity
             from org.telegram.messenger import AndroidUtilities
-            from org.telegram.ui.ActionBar import Theme
 
             dp = AndroidUtilities.dp
+            pal = _M3Palette.resolve(act)
 
             layout = LinearLayout(act)
             layout.setOrientation(LinearLayout.VERTICAL)
             layout.setGravity(Gravity.CENTER_HORIZONTAL)
-            layout.setPadding(dp(24), dp(20), dp(24), dp(10))
+            layout.setPadding(dp(20), dp(18), dp(20), dp(10))
 
             sticker_drawable = None
             if self.icon_sticker:
@@ -617,40 +839,47 @@ class AuthorChannelHelper:
                     import client_utils as _cu
                     _csd_fn = getattr(_cu, "create_sticker_drawable", None)
                     if callable(_csd_fn):
-                        sticker_drawable = _csd_fn(self.icon_sticker, dp(120), dp(120))
+                        sticker_drawable = _csd_fn(self.icon_sticker, dp(112), dp(112))
                 except Exception:
                     pass
 
             if sticker_drawable is not None:
                 iv = ImageView(act)
                 iv.setImageDrawable(sticker_drawable)
-                lp_iv = LinearLayout.LayoutParams(dp(120), dp(120))
+                lp_iv = LinearLayout.LayoutParams(dp(112), dp(112))
                 lp_iv.gravity = Gravity.CENTER_HORIZONTAL
-                lp_iv.bottomMargin = dp(14)
+                lp_iv.bottomMargin = dp(12)
                 layout.addView(iv, lp_iv)
+
+            card = LinearLayout(act)
+            card.setOrientation(LinearLayout.VERTICAL)
+            card.setGravity(Gravity.CENTER_HORIZONTAL)
+            card.setBackground(_m3_shape(pal.surface_container_high, 20, 20, 0))
+            card.setElevation(0.0)
+            card.setPadding(dp(18), dp(16), dp(18), dp(16))
 
             if title_text:
                 tt = TextView(act)
                 tt.setText(title_text)
                 tt.setTextSize(19.0)
                 tt.setTypeface(AndroidUtilities.bold())
-                tt.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
+                tt.setTextColor(pal.on_surface)
                 tt.setGravity(Gravity.CENTER_HORIZONTAL)
                 lp_t = LinearLayout.LayoutParams(-1, -2)
                 lp_t.bottomMargin = dp(8)
-                layout.addView(tt, lp_t)
+                card.addView(tt, lp_t)
 
             if message_text:
                 mt = TextView(act)
                 mt.setText(message_text)
-                mt.setTextSize(15.0)
-                mt.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
+                mt.setTextSize(14.5)
+                mt.setTextColor(pal.on_surface_variant)
                 mt.setLineSpacing(float(dp(3)), 1.0)
                 mt.setGravity(Gravity.CENTER_HORIZONTAL)
                 lp_m = LinearLayout.LayoutParams(-1, -2)
-                mt.setLayoutParams(lp_m)
-                layout.addView(mt)
+                card.addView(mt, lp_m)
 
+            layout.addView(card, LinearLayout.LayoutParams(-1, -2))
             return layout
         except Exception:
             return None
@@ -1312,6 +1541,7 @@ class TempSubPlugin(BasePlugin):
 
         def on_click(view):
             try:
+                _m3_haptic(view)
                 chat = get_private_field(chat_ref, "currentChat")
                 if chat is None:
                     return
@@ -1360,57 +1590,60 @@ class TempSubPlugin(BasePlugin):
 
     PRESET_DAYS = [1, 2, 3, 7, 14, 30, 90]
 
-    def _create_presets_row(self, activity, input_date):
+    def _create_presets_row(self, activity, input_date, pal=None):
         try:
-            from android.widget import LinearLayout, TextView
-            from android.graphics.drawable import GradientDrawable
-            from org.telegram.ui.ActionBar import Theme
+            from android.widget import HorizontalScrollView, LinearLayout, TextView
 
-            accent = Theme.getColor(Theme.key_featuredStickers_addButton)
-            text_normal = Theme.getColor(Theme.key_chat_messagePanelText)
-            text_accent = Theme.getColor(Theme.key_featuredStickers_buttonText)
-            bg_normal = Theme.getColor(Theme.key_chat_messagePanelBackground)
+            if pal is None:
+                pal = _M3Palette.resolve(activity)
+            dp = AndroidUtilities.dp
+            ru = AuthorChannelHelper.is_ru()
+
+            scroll = HorizontalScrollView(activity)
+            scroll.setHorizontalScrollBarEnabled(False)
+            scroll.setClipToPadding(False)
+            scroll.setPadding(0, dp(6), 0, dp(10))
 
             row = LinearLayout(activity)
             row.setOrientation(LinearLayout.HORIZONTAL)
             row.setGravity(16)
-            row.setPadding(0, AndroidUtilities.dp(4), 0, AndroidUtilities.dp(8))
+            scroll.addView(row)
 
             buttons = []
+            sel_ripple = _m3_with_alpha(pal.on_primary, 0x33)
+            norm_ripple = _m3_with_alpha(pal.on_surface, 0x1A)
 
             def style_btn(btn, selected):
-                bg = GradientDrawable()
                 if selected:
-                    bg.setColor(accent)
-                    btn.setTextColor(text_accent)
+                    btn.setBackground(_m3_ripple(pal.primary, sel_ripple, 999, 999, 0))
+                    btn.setTextColor(pal.on_primary)
                 else:
-                    bg.setColor(bg_normal)
-                    btn.setTextColor(text_normal)
-                bg.setCornerRadius(AndroidUtilities.dp(12))
-                btn.setBackground(bg)
+                    btn.setBackground(_m3_ripple(pal.surface_container_high, norm_ripple, 999, 999, pal.outline_variant))
+                    btn.setTextColor(pal.on_surface_variant)
 
             for days in self.PRESET_DAYS:
                 btn = TextView(activity)
-                btn.setText(f"{days}d")
-                btn.setTextSize(13)
+                btn.setText(f"{days}д" if ru else f"{days}d")
+                btn.setAllCaps(False)
+                btn.setTextSize(13.0)
                 btn.setTypeface(AndroidUtilities.bold())
                 btn.setGravity(17)
-                btn.setPadding(
-                    AndroidUtilities.dp(10), AndroidUtilities.dp(6),
-                    AndroidUtilities.dp(10), AndroidUtilities.dp(6)
-                )
+                btn.setClickable(True)
+                btn.setFocusable(True)
+                btn.setPadding(dp(14), dp(8), dp(14), dp(8))
                 style_btn(btn, False)
 
                 lp = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 )
-                lp.rightMargin = AndroidUtilities.dp(6)
+                lp.rightMargin = dp(8)
                 row.addView(btn, lp)
                 buttons.append(btn)
 
                 def make_handler(d, b):
                     def handler(v):
+                        _m3_haptic(v)
                         dt = datetime.datetime.now() + datetime.timedelta(days=d)
                         input_date.setText(dt.strftime("%Y-%m-%d %H:%M"))
                         for other in buttons:
@@ -1420,7 +1653,7 @@ class TempSubPlugin(BasePlugin):
 
                 btn.setOnClickListener(OnClickListener(make_handler(days, btn)))
 
-            return row, buttons
+            return scroll, buttons
         except Exception:
             _log_err(self, "temp_sub: presets row error")
             return None, []
@@ -1474,73 +1707,108 @@ class TempSubPlugin(BasePlugin):
                 _log_err(self, "temp_sub: native schedule sheet error")
 
         try:
-            from android.widget import EditText, LinearLayout, TextView, CheckBox
-            from android.graphics.drawable import GradientDrawable
-            from org.telegram.ui.ActionBar import Theme
+            from android.widget import FrameLayout, LinearLayout, TextView
+            from android.view import View, Gravity
+            from org.telegram.ui.ActionBar import BottomSheet
+
+            dp = AndroidUtilities.dp
+            pal = _M3Palette.resolve(a)
+            nav_bottom = _m3_nav_bottom()
+
+            sheet = BottomSheet(a, False)
+            sheet.setApplyBottomPadding(False)
+            try:
+                sheet.setBackgroundColor(pal.surface_container_low)
+            except Exception:
+                pass
+            try:
+                sheet.fixNavigationBar(pal.surface_container_low)
+            except Exception:
+                pass
 
             lay = LinearLayout(a)
             lay.setOrientation(LinearLayout.VERTICAL)
-            pad = AndroidUtilities.dp(20)
-            lay.setPadding(pad, pad, pad, pad)
+            lay.setBackground(_m3_shape(pal.surface_container_low, 28, 0, 0))
+            lay.setElevation(0.0)
+            lay.setPadding(dp(20), dp(10), dp(20), dp(20) + nav_bottom)
+
+            handle = View(a)
+            handle.setBackground(_m3_shape(_m3_with_alpha(pal.outline, 0x66), 999, 999, 0))
+            h_lp = LinearLayout.LayoutParams(dp(36), dp(4))
+            h_lp.gravity = Gravity.CENTER_HORIZONTAL
+            h_lp.bottomMargin = dp(12)
+            lay.addView(handle, h_lp)
+
+            title_tv = TextView(a)
+            title_tv.setText("Временная подписка")
+            title_tv.setTextColor(pal.on_surface)
+            title_tv.setTextSize(22.0)
+            title_tv.setTypeface(AndroidUtilities.bold())
+            lay.addView(title_tv)
 
             info_tv = TextView(a)
-            info_tv.setText(f"📅 {title}")
-            info_tv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
-            info_tv.setTextSize(16)
-            info_tv.setTypeface(AndroidUtilities.bold())
-            info_tv.setPadding(0, 0, 0, AndroidUtilities.dp(16))
+            info_tv.setText(str(title or "Канал"))
+            info_tv.setTextColor(pal.on_surface_variant)
+            info_tv.setTextSize(14.0)
+            info_tv.setPadding(0, dp(3), 0, dp(12))
             lay.addView(info_tv)
-
-            input_date = EditText(a)
-            input_date.setHint("ГГГГ-ММ-ДД ЧЧ:ММ")
-            input_date.setSingleLine(True)
-            input_date.setTextSize(15)
-            input_date.setTextColor(Theme.getColor(Theme.key_chat_messagePanelText))
-            input_date.setHintTextColor(Theme.getColor(Theme.key_chat_messagePanelHint))
-
-            dbg = GradientDrawable()
-            dbg.setColor(Theme.getColor(Theme.key_chat_messagePanelBackground))
-            dbg.setCornerRadius(AndroidUtilities.dp(14))
-            dbg.setStroke(AndroidUtilities.dp(1), Theme.getColor(Theme.key_chat_messagePanelShadow))
-            input_date.setBackground(dbg)
-            input_date.setPadding(
-                AndroidUtilities.dp(16), AndroidUtilities.dp(14),
-                AndroidUtilities.dp(16), AndroidUtilities.dp(14)
-            )
-
-            default_dt = datetime.datetime.now() + datetime.timedelta(days=7)
-            input_date.setText(default_dt.strftime("%Y-%m-%d %H:%M"))
 
             lbl = TextView(a)
             lbl.setText("Дата отписки")
-            lbl.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
-            lbl.setTextSize(14)
+            lbl.setTextColor(pal.on_surface_variant)
+            lbl.setTextSize(13.0)
             lbl.setTypeface(AndroidUtilities.bold())
-            lbl.setPadding(0, 0, 0, AndroidUtilities.dp(4))
             lay.addView(lbl)
 
-            presets_row, preset_buttons = self._create_presets_row(a, input_date)
+            input_date = _m3_make_input(a, pal, "ГГГГ-ММ-ДД ЧЧ:ММ")
+            default_dt = datetime.datetime.now() + datetime.timedelta(days=7)
+            input_date.setText(default_dt.strftime("%Y-%m-%d %H:%M"))
+
+            presets_row, preset_buttons = self._create_presets_row(a, input_date, pal)
             if presets_row is not None:
                 lay.addView(presets_row)
 
             lay.addView(input_date)
-
             self._preselect_preset(preset_buttons, 7)
 
             hint_tv = TextView(a)
             hint_tv.setText("Пример: 2025-12-31 или 2025-12-31 18:00")
-            hint_tv.setTextColor(Theme.getColor(Theme.key_dialogTextGray2))
-            hint_tv.setTextSize(12)
-            hint_tv.setPadding(AndroidUtilities.dp(4), AndroidUtilities.dp(6), 0, 0)
+            hint_tv.setTextColor(pal.on_surface_variant)
+            hint_tv.setTextSize(12.0)
+            hint_tv.setPadding(dp(4), dp(6), 0, dp(12))
             lay.addView(hint_tv)
 
-            archive_cb = CheckBox(a)
-            archive_cb.setText("Отправить в архив")
-            archive_cb.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
-            archive_cb.setTextSize(15)
-            archive_cb.setChecked(True)
-            archive_cb.setPadding(0, AndroidUtilities.dp(16), 0, 0)
-            lay.addView(archive_cb)
+            archive_checked = [bool(self.get_setting("auto_archive", True))]
+            arc_row = LinearLayout(a)
+            arc_row.setOrientation(LinearLayout.HORIZONTAL)
+            arc_row.setGravity(Gravity.CENTER_VERTICAL)
+            arc_row.setBackground(_m3_ripple(pal.surface_container_high, _m3_with_alpha(pal.on_surface, 0x1A), 20, 20, 0))
+            arc_row.setElevation(0.0)
+            arc_row.setPadding(dp(16), dp(12), dp(14), dp(12))
+            arc_row.setClickable(True)
+            arc_row.setFocusable(True)
+
+            arc_tv = TextView(a)
+            arc_tv.setText("Отправить в архив")
+            arc_tv.setTextColor(pal.on_surface)
+            arc_tv.setTextSize(15.0)
+            arc_tv.setTypeface(AndroidUtilities.bold())
+            arc_row.addView(arc_tv, LinearLayout.LayoutParams(0, -2, 1.0))
+
+            switch_slot = FrameLayout(a)
+            switch_slot.addView(_m3_switch_view(a, pal, archive_checked[0]))
+            arc_row.addView(switch_slot, LinearLayout.LayoutParams(-2, -2))
+
+            def on_toggle_arc(v):
+                _m3_haptic(v)
+                archive_checked[0] = not archive_checked[0]
+                switch_slot.removeAllViews()
+                switch_slot.addView(_m3_switch_view(a, pal, archive_checked[0]))
+
+            arc_row.setOnClickListener(OnClickListener(on_toggle_arc))
+            arc_lp = LinearLayout.LayoutParams(-1, -2)
+            arc_lp.bottomMargin = dp(14)
+            lay.addView(arc_row, arc_lp)
 
             me = self
             ch_id = channel_id
@@ -1548,18 +1816,46 @@ class TempSubPlugin(BasePlugin):
             ch_title = title
             ch_username = username
 
-            def on_save(bld, _):
+            btn_save = TextView(a)
+            btn_save.setText("Подписаться")
+            btn_save.setAllCaps(False)
+            btn_save.setGravity(Gravity.CENTER)
+            btn_save.setTextSize(15.0)
+            btn_save.setTypeface(AndroidUtilities.bold())
+            btn_save.setTextColor(pal.on_primary)
+            btn_save.setBackground(_m3_ripple(pal.primary, _m3_with_alpha(pal.on_primary, 0x33), 999, 999, 0))
+            btn_save.setElevation(0.0)
+            btn_save.setClickable(True)
+            btn_save.setFocusable(True)
+
+            def on_save_click(v):
+                _m3_haptic(v)
                 date_str = str(input_date.getText())
-                do_archive = archive_cb.isChecked()
-                bld.dismiss()
+                do_archive = archive_checked[0]
+                sheet.dismiss()
                 me._process_quick_temp_sub(ch_id, acc_hash, ch_title, ch_username, date_str, do_archive)
 
-            bld = AlertDialogBuilder(a)
-            bld.set_title("Временная подписка")
-            bld.set_view(lay)
-            bld.set_positive_button("Подписаться", on_save)
-            bld.set_negative_button("Отмена", lambda b, _: b.dismiss())
-            bld.show()
+            btn_save.setOnClickListener(OnClickListener(on_save_click))
+            save_lp = LinearLayout.LayoutParams(-1, dp(48))
+            save_lp.bottomMargin = dp(8)
+            lay.addView(btn_save, save_lp)
+
+            btn_cancel = TextView(a)
+            btn_cancel.setText("Отмена")
+            btn_cancel.setAllCaps(False)
+            btn_cancel.setGravity(Gravity.CENTER)
+            btn_cancel.setTextSize(14.0)
+            btn_cancel.setTypeface(AndroidUtilities.bold())
+            btn_cancel.setTextColor(pal.on_secondary_container)
+            btn_cancel.setBackground(_m3_ripple(pal.secondary_container, _m3_with_alpha(pal.on_secondary_container, 0x22), 999, 999, 0))
+            btn_cancel.setElevation(0.0)
+            btn_cancel.setClickable(True)
+            btn_cancel.setFocusable(True)
+            btn_cancel.setOnClickListener(OnClickListener(lambda v: (_m3_haptic(v), sheet.dismiss())))
+            lay.addView(btn_cancel, LinearLayout.LayoutParams(-1, dp(44)))
+
+            sheet.setCustomView(lay)
+            sheet.show()
 
         except Exception as e:
             BulletinHelper.show_error(f"Ошибка: {e}")
@@ -1758,98 +2054,75 @@ class TempSubPlugin(BasePlugin):
 
     def _show_dialog_impl(self, activity, editing_channel_id):
         try:
-            from android.widget import EditText, LinearLayout, TextView, ScrollView, CheckBox
-            from android.graphics.drawable import GradientDrawable
-            from org.telegram.ui.ActionBar import Theme
+            from android.widget import FrameLayout, LinearLayout, TextView, ScrollView
+            from android.view import View, Gravity
+            from org.telegram.ui.ActionBar import BottomSheet
+
+            dp = AndroidUtilities.dp
+            pal = _M3Palette.resolve(activity)
+            nav_bottom = _m3_nav_bottom()
+
+            is_edit = editing_channel_id is not None
+            title = "Редактировать подписку" if is_edit else "Временная подписка"
+            btn_text = "Сохранить" if is_edit else "Подписаться"
+
+            sheet = BottomSheet(activity, True)
+            sheet.setApplyBottomPadding(False)
+            try:
+                sheet.setBackgroundColor(pal.surface_container_low)
+            except Exception:
+                pass
+            try:
+                sheet.fixNavigationBar(pal.surface_container_low)
+            except Exception:
+                pass
 
             scr = ScrollView(activity)
+            scr.setVerticalScrollBarEnabled(False)
+            scr.setBackground(_m3_shape(pal.surface_container_low, 28, 0, 0))
+            scr.setElevation(0.0)
+
             lay = LinearLayout(activity)
             lay.setOrientation(LinearLayout.VERTICAL)
-            pad = AndroidUtilities.dp(20)
-            lay.setPadding(pad, pad, pad, pad)
+            lay.setPadding(dp(20), dp(10), dp(20), dp(20) + nav_bottom)
 
-            row1 = LinearLayout(activity)
-            row1.setOrientation(LinearLayout.HORIZONTAL)
-            row1.setGravity(16)
-            row1.setPadding(0, 0, 0, AndroidUtilities.dp(8))
+            handle = View(activity)
+            handle.setBackground(_m3_shape(_m3_with_alpha(pal.outline, 0x66), 999, 999, 0))
+            h_lp = LinearLayout.LayoutParams(dp(36), dp(4))
+            h_lp.gravity = Gravity.CENTER_HORIZONTAL
+            h_lp.bottomMargin = dp(12)
+            lay.addView(handle, h_lp)
 
-            ic1 = TextView(activity)
-            ic1.setText("📢")
-            ic1.setTextSize(16)
-            icp1 = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            icp1.rightMargin = AndroidUtilities.dp(8)
-            row1.addView(ic1, icp1)
+            hdr_tv = TextView(activity)
+            hdr_tv.setText(title)
+            hdr_tv.setTextColor(pal.on_surface)
+            hdr_tv.setTextSize(22.0)
+            hdr_tv.setTypeface(AndroidUtilities.bold())
+            hdr_tv.setPadding(0, 0, 0, dp(14))
+            lay.addView(hdr_tv)
 
             lbl1 = TextView(activity)
             lbl1.setText("Канал")
-            lbl1.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
-            lbl1.setTextSize(14)
+            lbl1.setTextColor(pal.on_surface_variant)
+            lbl1.setTextSize(13.0)
             lbl1.setTypeface(AndroidUtilities.bold())
-            row1.addView(lbl1)
-            lay.addView(row1)
+            lbl1.setPadding(dp(2), 0, 0, dp(6))
+            lay.addView(lbl1)
 
-            input_username = EditText(activity)
-            input_username.setHint("@username или t.me/link")
-            input_username.setSingleLine(True)
-            input_username.setTextSize(15)
-            input_username.setTextColor(Theme.getColor(Theme.key_chat_messagePanelText))
-            input_username.setHintTextColor(Theme.getColor(Theme.key_chat_messagePanelHint))
-
-            ubg = GradientDrawable()
-            ubg.setColor(Theme.getColor(Theme.key_chat_messagePanelBackground))
-            ubg.setCornerRadius(AndroidUtilities.dp(14))
-            ubg.setStroke(AndroidUtilities.dp(1), Theme.getColor(Theme.key_chat_messagePanelShadow))
-            input_username.setBackground(ubg)
-            input_username.setPadding(
-                AndroidUtilities.dp(16), AndroidUtilities.dp(14),
-                AndroidUtilities.dp(16), AndroidUtilities.dp(14)
-            )
+            input_username = _m3_make_input(activity, pal, "@username или t.me/link")
             lay.addView(input_username)
-
-            row2 = LinearLayout(activity)
-            row2.setOrientation(LinearLayout.HORIZONTAL)
-            row2.setGravity(16)
-            row2.setPadding(0, AndroidUtilities.dp(16), 0, AndroidUtilities.dp(4))
-
-            ic2 = TextView(activity)
-            ic2.setText("📅")
-            ic2.setTextSize(16)
-            icp2 = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            icp2.rightMargin = AndroidUtilities.dp(8)
-            row2.addView(ic2, icp2)
 
             lbl2 = TextView(activity)
             lbl2.setText("Дата отписки")
-            lbl2.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
-            lbl2.setTextSize(14)
+            lbl2.setTextColor(pal.on_surface_variant)
+            lbl2.setTextSize(13.0)
             lbl2.setTypeface(AndroidUtilities.bold())
-            row2.addView(lbl2)
-            lay.addView(row2)
+            lbl2.setPadding(dp(2), dp(16), 0, dp(2))
+            lay.addView(lbl2)
 
-            input_date = EditText(activity)
-            input_date.setHint("ГГГГ-ММ-ДД ЧЧ:ММ")
-            input_date.setSingleLine(True)
-            input_date.setTextSize(15)
-            input_date.setTextColor(Theme.getColor(Theme.key_chat_messagePanelText))
-            input_date.setHintTextColor(Theme.getColor(Theme.key_chat_messagePanelHint))
+            input_date = _m3_make_input(activity, pal, "ГГГГ-ММ-ДД ЧЧ:ММ")
 
-            dbg = GradientDrawable()
-            dbg.setColor(Theme.getColor(Theme.key_chat_messagePanelBackground))
-            dbg.setCornerRadius(AndroidUtilities.dp(14))
-            dbg.setStroke(AndroidUtilities.dp(1), Theme.getColor(Theme.key_chat_messagePanelShadow))
-            input_date.setBackground(dbg)
-            input_date.setPadding(
-                AndroidUtilities.dp(16), AndroidUtilities.dp(14),
-                AndroidUtilities.dp(16), AndroidUtilities.dp(14)
-            )
-
-            presets_row, preset_buttons = self._create_presets_row(activity, input_date)
+            presets_row, preset_buttons = self._create_presets_row(activity, input_date, pal)
             if presets_row is not None:
                 lay.addView(presets_row)
 
@@ -1857,20 +2130,55 @@ class TempSubPlugin(BasePlugin):
 
             hint_tv = TextView(activity)
             hint_tv.setText("Пример: 2025-12-31 или 2025-12-31 18:00")
-            hint_tv.setTextColor(Theme.getColor(Theme.key_dialogTextGray2))
-            hint_tv.setTextSize(12)
-            hint_tv.setPadding(AndroidUtilities.dp(4), AndroidUtilities.dp(6), 0, 0)
+            hint_tv.setTextColor(pal.on_surface_variant)
+            hint_tv.setTextSize(12.0)
+            hint_tv.setPadding(dp(4), dp(6), 0, dp(14))
             lay.addView(hint_tv)
 
-            archive_cb = CheckBox(activity)
-            archive_cb.setText("Отправить в архив")
-            archive_cb.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
-            archive_cb.setTextSize(15)
-            archive_cb.setChecked(True)
-            archive_cb.setPadding(0, AndroidUtilities.dp(16), 0, 0)
-            lay.addView(archive_cb)
+            archive_checked = [bool(self.get_setting("auto_archive", True))]
+            arc_row = LinearLayout(activity)
+            arc_row.setOrientation(LinearLayout.HORIZONTAL)
+            arc_row.setGravity(Gravity.CENTER_VERTICAL)
+            arc_row.setBackground(_m3_ripple(pal.surface_container_high, _m3_with_alpha(pal.on_surface, 0x1A), 20, 20, 0))
+            arc_row.setElevation(0.0)
+            arc_row.setPadding(dp(16), dp(12), dp(14), dp(12))
+            arc_row.setClickable(True)
+            arc_row.setFocusable(True)
 
-            scr.addView(lay)
+            arc_col = LinearLayout(activity)
+            arc_col.setOrientation(LinearLayout.VERTICAL)
+            arc_tv = TextView(activity)
+            arc_tv.setText("Отправить в архив")
+            arc_tv.setTextColor(pal.on_surface)
+            arc_tv.setTextSize(15.0)
+            arc_tv.setTypeface(AndroidUtilities.bold())
+            arc_col.addView(arc_tv)
+
+            arc_sub = TextView(activity)
+            arc_sub.setText("Скрыть канал из основного списка чатов")
+            arc_sub.setTextColor(pal.on_surface_variant)
+            arc_sub.setTextSize(12.0)
+            arc_sub.setPadding(0, dp(2), 0, 0)
+            arc_col.addView(arc_sub)
+
+            arc_lp_text = LinearLayout.LayoutParams(0, -2, 1.0)
+            arc_lp_text.rightMargin = dp(10)
+            arc_row.addView(arc_col, arc_lp_text)
+
+            switch_slot = FrameLayout(activity)
+            switch_slot.addView(_m3_switch_view(activity, pal, archive_checked[0]))
+            arc_row.addView(switch_slot, LinearLayout.LayoutParams(-2, -2))
+
+            def on_toggle_arc(v):
+                _m3_haptic(v)
+                archive_checked[0] = not archive_checked[0]
+                switch_slot.removeAllViews()
+                switch_slot.addView(_m3_switch_view(activity, pal, archive_checked[0]))
+
+            arc_row.setOnClickListener(OnClickListener(on_toggle_arc))
+            arc_lp = LinearLayout.LayoutParams(-1, -2)
+            arc_lp.bottomMargin = dp(16)
+            lay.addView(arc_row, arc_lp)
 
             if editing_channel_id:
                 subs = self._get_subs()
@@ -1885,26 +2193,51 @@ class TempSubPlugin(BasePlugin):
                 input_date.setText(default_dt.strftime("%Y-%m-%d %H:%M"))
                 self._preselect_preset(preset_buttons, 7)
 
-            is_edit = editing_channel_id is not None
-            title = "Редактировать подписку" if is_edit else "Новая временная подписка"
-            btn_text = "Сохранить" if is_edit else "Подписаться"
-
             me = self
             edit_id = editing_channel_id
 
-            def save(bld, _):
+            btn_save = TextView(activity)
+            btn_save.setText(btn_text)
+            btn_save.setAllCaps(False)
+            btn_save.setGravity(Gravity.CENTER)
+            btn_save.setTextSize(15.0)
+            btn_save.setTypeface(AndroidUtilities.bold())
+            btn_save.setTextColor(pal.on_primary)
+            btn_save.setBackground(_m3_ripple(pal.primary, _m3_with_alpha(pal.on_primary, 0x33), 999, 999, 0))
+            btn_save.setElevation(0.0)
+            btn_save.setClickable(True)
+            btn_save.setFocusable(True)
+
+            def on_save_click(v):
+                _m3_haptic(v)
                 username = str(input_username.getText())
                 date_str = str(input_date.getText())
-                do_archive = archive_cb.isChecked()
-                bld.dismiss()
+                do_archive = archive_checked[0]
+                sheet.dismiss()
                 me._process_add_or_edit(username, date_str, edit_id, do_archive)
 
-            bld = AlertDialogBuilder(activity)
-            bld.set_title(title)
-            bld.set_view(scr)
-            bld.set_positive_button(btn_text, save)
-            bld.set_negative_button("Отмена", lambda b, _: b.dismiss())
-            bld.show()
+            btn_save.setOnClickListener(OnClickListener(on_save_click))
+            save_lp = LinearLayout.LayoutParams(-1, dp(48))
+            save_lp.bottomMargin = dp(8)
+            lay.addView(btn_save, save_lp)
+
+            btn_cancel = TextView(activity)
+            btn_cancel.setText("Отмена")
+            btn_cancel.setAllCaps(False)
+            btn_cancel.setGravity(Gravity.CENTER)
+            btn_cancel.setTextSize(14.0)
+            btn_cancel.setTypeface(AndroidUtilities.bold())
+            btn_cancel.setTextColor(pal.on_secondary_container)
+            btn_cancel.setBackground(_m3_ripple(pal.secondary_container, _m3_with_alpha(pal.on_secondary_container, 0x22), 999, 999, 0))
+            btn_cancel.setElevation(0.0)
+            btn_cancel.setClickable(True)
+            btn_cancel.setFocusable(True)
+            btn_cancel.setOnClickListener(OnClickListener(lambda v: (_m3_haptic(v), sheet.dismiss())))
+            lay.addView(btn_cancel, LinearLayout.LayoutParams(-1, dp(44)))
+
+            scr.addView(lay)
+            sheet.setCustomView(scr)
+            sheet.show()
 
         except Exception as e:
             BulletinHelper.show_error(f"Ошибка: {e}")
@@ -1990,11 +2323,18 @@ class TempSubPlugin(BasePlugin):
             return
 
         title = target.get("title", target.get("username", "???"))
+        uname = str(target.get("username", "") or "").lstrip("@")
+        leave_at = int(target.get("leave_at", 0) or 0)
+        rem_sec = leave_at - int(time.time())
+        rem_str = self._format_remaining(leave_at)
+        dt_str = datetime.datetime.fromtimestamp(leave_at).strftime("%d.%m.%Y %H:%M") if leave_at > 0 else ""
+        sub_line = f"@{uname} · {dt_str}" if uname and dt_str else (f"@{uname}" if uname else dt_str)
+        urgency = 0 if rem_sec <= 3600 else (1 if rem_sec <= 86400 else 2)
+
         me = self
         cid = channel_id
 
-        def on_item_click(bld, which):
-            bld.dismiss()
+        def dispatch_choice(which):
             if which == 0:
                 run_on_ui_thread(lambda: me._open_channel_chat(cid))
             elif which == 1:
@@ -2003,6 +2343,30 @@ class TempSubPlugin(BasePlugin):
                 me._remove_subscription(cid, also_leave=True)
             elif which == 3:
                 me._remove_subscription(cid, also_leave=False)
+
+        dex = _get_dex()
+        if dex.ensure_loaded():
+            try:
+                from java import dynamic_proxy
+                Runnable = find_class("java.lang.Runnable")
+
+                class ActionSelectRunnable(dynamic_proxy(Runnable)):
+                    def run(self_r):
+                        try:
+                            choice = int(dex.get_field("lastActionChoice", -1))
+                            if choice >= 0:
+                                dispatch_choice(choice)
+                        except Exception:
+                            _log_err(me, "temp_sub: action sheet callback error")
+
+                dex.call("pyShowItemActionsSheet", a, str(title), str(sub_line), str(rem_str), int(urgency), ActionSelectRunnable())
+                return
+            except Exception:
+                _log_err(self, "temp_sub: native action sheet error")
+
+        def on_item_click(bld, which):
+            bld.dismiss()
+            dispatch_choice(which)
 
         builder = AlertDialogBuilder(a)
         builder.set_title(title)
