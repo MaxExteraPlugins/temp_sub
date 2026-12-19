@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from typing import Any, List, Optional, Dict
 import json
+import threading
 import time
 import datetime
 import traceback
@@ -20,7 +21,7 @@ __id__          = "temp_sub"
 __name__        = "TempSub"
 __description__ = "Временные подписки на каналы с автоматической отпиской по расписанию."
 __author__      = "@itNotMax - @MaxExteraPlugins"
-__version__ = "3.2.0"
+__version__ = "3.2.1"
 __icon__        = "MaxExteraPluginsStickers/5"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.1.1"
@@ -941,16 +942,24 @@ class AuthorChannelHelper:
 class TempSubPlugin(BasePlugin):
 
     def on_plugin_load(self):
+        self._unloaded = False
         self._author_helper = AuthorChannelHelper(self, icon_sticker=globals().get("__icon__", "MaxExteraPluginsStickers/1"))
         self._author_helper.on_load()
         self._ensure_data()
-        self._sync_dex_state()
         self._setup_join_button_hook()
         self._setup_drawer_menu()
-        run_on_queue(self._check_and_leave_expired, PLUGINS_QUEUE, 3000)
+
+        def _bg_load():
+            if getattr(self, "_unloaded", False):
+                return
+            self._sync_dex_state()
+
+        threading.Thread(target=_bg_load, daemon=True, name="TempSub-init").start()
+        run_on_queue(self._check_and_leave_expired, PLUGINS_QUEUE, 5000)
         self._schedule_periodic_check()
 
     def on_plugin_unload(self):
+        self._unloaded = True
         if hasattr(self, "_author_helper"):
             self._author_helper.on_unload()
         global _check_task_scheduled, _button_refs, _inline_states, _attached_click_ids, _leaving_channel_ids, _dex_bridge
