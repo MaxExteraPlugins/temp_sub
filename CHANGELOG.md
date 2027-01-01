@@ -1,3 +1,6 @@
+## v3.2.4
+• запросы `channels_joinChannel`, `channels_leaveChannel`, `folders_editPeerFolders`, `inputChannel`, `inputFolderPeer` и `resolveUsername` переведены на `TLMethod_*` / `TLGen_*` с fallback на `TLRPC$*`
+
 ## v3.2.3
 • обновлена минимальная поддерживаемая версия до 13.1.1
 • ссылки автора и кнопка исходного кода теперь встроены в плагин без фоновой загрузки из сети

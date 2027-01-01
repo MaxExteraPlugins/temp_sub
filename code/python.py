@@ -9,6 +9,28 @@ import traceback
 from org.telegram.tgnet import TLRPC
 from org.telegram.messenger import MessagesController, UserConfig, AndroidUtilities, ChatObject
 
+
+def _tl_cls_compat(*names):
+    from java import jclass as _jc
+    for _n in names:
+        try:
+            _c = _jc(_n)
+            if _c is not None:
+                return _c
+        except Exception:
+            pass
+    return None
+
+
+def _tl_new_compat(*names):
+    _c = _tl_cls_compat(*names)
+    if _c is None:
+        return None
+    try:
+        return _c()
+    except Exception:
+        return None
+
 from base_plugin import BasePlugin, AppEvent, MenuItemData, MenuItemType, MethodHook
 from client_utils import send_request, RequestCallback, run_on_queue, get_last_fragment, PLUGINS_QUEUE
 from android_utils import run_on_ui_thread, OnClickListener, OnLongClickListener
@@ -21,7 +43,7 @@ __id__          = "temp_sub"
 __name__        = "TempSub"
 __description__ = "Временные подписки на каналы с автоматической отпиской по расписанию."
 __author__      = "@itNotMax - @MaxExteraPlugins"
-__version__ = "3.2.3"
+__version__ = "3.2.4"
 __icon__        = "MaxExteraPluginsStickers/5"
 __min_version__ = "13.1.1"
 __app_version__ = ">=12.1.1"
@@ -593,8 +615,9 @@ class AuthorChannelHelper:
     def _resolve_channel_in_telegram(self, username: str):
         try:
             from org.telegram.messenger import UserConfig, MessagesController
-            from org.telegram.tgnet import TLRPC, ConnectionsManager
+            from org.telegram.tgnet import ConnectionsManager
             from client_utils import RequestCallback
+            from java import jclass as _jclass
             clean_user = str(username or "").lstrip("@")
             if not clean_user:
                 return
@@ -602,7 +625,17 @@ class AuthorChannelHelper:
             mc = MessagesController.getInstance(acc)
             if not mc:
                 return
-            req = TLRPC.TL_contacts_resolveUsername()
+            req = None
+            for _cls_name in ("org.telegram.tlgen.TLMethod_contacts_resolveUsername", "org.telegram.tgnet.TLRPC$TL_contacts_resolveUsername"):
+                try:
+                    _c = _jclass(_cls_name)
+                    if _c is not None:
+                        req = _c()
+                        break
+                except Exception:
+                    pass
+            if req is None:
+                return
             req.username = clean_user
             helper_ref = self
             def _on_resolved(response, error):
@@ -2050,8 +2083,10 @@ class TempSubPlugin(BasePlugin):
     # ---------------------------------------------------------------
 
     def _join_channel(self, channel_id, access_hash, title, username, leave_timestamp, do_archive=False):
-        req = TLRPC.TL_channels_joinChannel()
-        input_channel = TLRPC.TL_inputChannel()
+        req = _tl_new_compat("org.telegram.tlgen.TLMethod_channels_joinChannel", "org.telegram.tgnet.TLRPC$TL_channels_joinChannel")
+        input_channel = _tl_new_compat("org.telegram.tlgen.TLGen_InputChannel_inputChannel", "org.telegram.tgnet.TLRPC$TL_inputChannel")
+        if req is None or input_channel is None:
+            return
         input_channel.channel_id = channel_id
         input_channel.access_hash = access_hash
         req.channel = input_channel
@@ -2109,8 +2144,11 @@ class TempSubPlugin(BasePlugin):
                     self._leave_channel(sub, remove_on_success=True)
 
     def _leave_channel(self, sub, silent=False, remove_on_success=False):
-        req = TLRPC.TL_channels_leaveChannel()
-        input_channel = TLRPC.TL_inputChannel()
+        req = _tl_new_compat("org.telegram.tlgen.TLMethod_channels_leaveChannel", "org.telegram.tgnet.TLRPC$TL_channels_leaveChannel")
+        input_channel = _tl_new_compat("org.telegram.tlgen.TLGen_InputChannel_inputChannel", "org.telegram.tgnet.TLRPC$TL_inputChannel")
+        if req is None or input_channel is None:
+            _leaving_channel_ids.discard(sub.get("channel_id"))
+            return
         input_channel.channel_id = sub["channel_id"]
         input_channel.access_hash = sub["access_hash"]
         req.channel = input_channel
@@ -2163,8 +2201,10 @@ class TempSubPlugin(BasePlugin):
             mc = MessagesController.getInstance(UserConfig.selectedAccount)
             dialog_id = -channel_id
 
-            req = TLRPC.TL_folders_editPeerFolders()
-            input_peer = TLRPC.TL_inputFolderPeer()
+            req = _tl_new_compat("org.telegram.tlgen.TLMethod_folders_editPeerFolders", "org.telegram.tgnet.TLRPC$TL_folders_editPeerFolders")
+            input_peer = _tl_new_compat("org.telegram.tlgen.TLGen_InputFolderPeer", "org.telegram.tgnet.TLRPC$TL_inputFolderPeer")
+            if req is None or input_peer is None:
+                return
 
             dialogs = mc.getAllDialogs()
             for i in range(dialogs.size()):
@@ -2592,7 +2632,10 @@ class TempSubPlugin(BasePlugin):
             BulletinHelper.show_error("Username не может быть пустым.")
             return
 
-        req = TLRPC.TL_contacts_resolveUsername()
+        req = _tl_new_compat("org.telegram.tlgen.TLMethod_contacts_resolveUsername", "org.telegram.tgnet.TLRPC$TL_contacts_resolveUsername")
+        if req is None:
+            BulletinHelper.show_error("resolveUsername недоступен.")
+            return
         req.username = username
 
         me = self
